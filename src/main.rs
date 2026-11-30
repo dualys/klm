@@ -758,8 +758,147 @@ fn interact(kognitara: &mut Kognitara) {
         let trimmed = todo.trim();
         if trimmed.is_empty() {
             continue;
-        }
+        } else if trimmed.eq_ignore_ascii_case("help") || trimmed == "?" {
+            println!("\n  {}", "Cycles & Contemplation".white());
+            println!(
+                "    {:<26} {}",
+                "dream".green(),
+                "20-60-20 dream cycle & oracle synthesis"
+            );
+            println!(
+                "    {:<26} {}",
+                "nap / sieste".green(),
+                "Quick Hebbian micro-nap & working memory reset"
+            );
+            println!(
+                "    {:<26} {}",
+                "rest / repos".green(),
+                "Deep Hara rest, homeostasis & solar maturation"
+            );
+            println!(
+                "    {:<26} {}",
+                "contemplate [steps]".green(),
+                "Silent 16D semantic accretion (default: 5)"
+            );
+            println!(
+                "    {:<26} {}",
+                "meditate [breaths]".green(),
+                "Cosmic Zazen meditation (default: 19 breaths)"
+            );
+            println!(
+                "    {:<26} {}",
+                "hibernate".green(),
+                "Musashi Winter hibernation & synaptic pruning"
+            );
 
+            println!("\n  {}", "Wisdom, Family & Dialogue".white());
+            println!(
+                "    {:<26} {}",
+                "teach".green(),
+                "Teach a new concept & course to the Sanctuary"
+            );
+            println!(
+                "    {:<26} {}",
+                "inquire / questions".green(),
+                "Answer Kōgnitara's epistemic doubts (>= 72 chars)"
+            );
+            println!(
+                "    {:<26} {}",
+                "council [topic]".green(),
+                "Convene the Council of Elders on a topic"
+            );
+            println!(
+                "    {:<26} {}",
+                "man <concept>".green(),
+                "Read the Living Manual page for a concept"
+            );
+            println!(
+                "    {:<26} {}",
+                "oracles".green(),
+                "Display dream oracles recorded so far"
+            );
+            println!(
+                "    {:<26} {}",
+                "<any sentence>".green(),
+                "Converse directly with Kōgnitara"
+            );
+
+            println!("\n  {}", "Hypotheses & Equivalences".white());
+            println!(
+                "    {:<26} {}",
+                "hypotheses".green(),
+                "List all hypotheses, revisions & evidence"
+            );
+            println!(
+                "    {:<26} {}",
+                "hypothesis <text>".green(),
+                "Record a new unverified hypothesis"
+            );
+            println!(
+                "    {:<26} {}",
+                "evidence <id|rel|src|note>".green(),
+                "Add evidence (reports / supports / contradicts)"
+            );
+            println!(
+                "    {:<26} {}",
+                "correct-hypothesis <...>".green(),
+                "Revise a hypothesis statement (<id|stmt|reason>)"
+            );
+            println!(
+                "    {:<26} {}",
+                "equiv-list <0-7>".green(),
+                "List possible equivalences on a brain"
+            );
+            println!(
+                "    {:<26} {}",
+                "equiv-suggest <0-7|id>".green(),
+                "Suggest same-label equivalences for a concept"
+            );
+
+            println!("\n  {}", "Registry, Snapshots & System".white());
+            println!(
+                "    {:<26} {}",
+                "status".green(),
+                "Show Cosmic Clock, epoch & all 8 brains"
+            );
+            println!(
+                "    {:<26} {}",
+                "reflections 24h".green(),
+                "Display Socratic reflections from the last 24h"
+            );
+            println!(
+                "    {:<26} {}",
+                "pack / unpack".green(),
+                "Save to or restore from the Kpack registry"
+            );
+            println!(
+                "    {:<26} {}",
+                "list_tags / create_tag".green(),
+                "List or create named snapshot tags"
+            );
+            println!(
+                "    {:<26} {}",
+                "tag delete <name>".green(),
+                "Delete a snapshot tag"
+            );
+            println!(
+                "    {:<26} {}",
+                "compact".green(),
+                "Reclaim untagged history in the registry"
+            );
+            println!(
+                "    {:<26} {}",
+                "clear / cls".green(),
+                "Clear the terminal screen"
+            );
+            println!(
+                "    {:<26} {}",
+                "quit / exit".green(),
+                "Pack memory and exit the shell"
+            );
+            println!();
+            continue;
+        }
         if let Some(history) = &history {
             match history.record(trimmed) {
                 Ok(true) => {
@@ -812,9 +951,9 @@ fn interact(kognitara: &mut Kognitara) {
             } else {
                 delete_tag(tag_name);
             }
-        } else if trimmed.eq_ignore_ascii_case("tags") {
+        } else if trimmed.eq_ignore_ascii_case("list_tags") {
             list_tags();
-        } else if trimmed.eq_ignore_ascii_case("tag") {
+        } else if trimmed.eq_ignore_ascii_case("create_tag") {
             tag_state(
                 kognitara,
                 Text::new("Tag version:")
