@@ -121,13 +121,13 @@ fn handle(
             request,
             200,
             "text/css; charset=utf-8",
-            include_str!("web_ui.css"),
+            include_str!("ui.css"),
         ),
         (&Method::Get, "/app.js") => reply(
             request,
             200,
             "text/javascript; charset=utf-8",
-            include_str!("web_ui.js"),
+            include_str!("ui.js"),
         ),
         (
             &Method::Get,

@@ -362,7 +362,6 @@ h1 {
 .composer textarea {
   resize:vertical;
   min-height:48px;
-  max-height:160px;
   width:100%;
   border:0;
   outline:0;

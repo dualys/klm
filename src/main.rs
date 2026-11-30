@@ -3,7 +3,7 @@ use clap::{ArgMatches, Command};
 use crossterm::cursor::MoveTo;
 use crossterm::execute;
 use crossterm::style::Stylize;
-use crossterm::terminal::{Clear, ClearType, size};
+use crossterm::terminal::{Clear, ClearType};
 use indicatif::{ProgressBar, ProgressStyle};
 use inquire::{Confirm, Editor, Select, Text};
 use klm::family::MemberId;
@@ -59,13 +59,6 @@ fn storage_paths() -> &'static StoragePaths {
 
 fn clear() {
     execute!(stdout(), Clear(ClearType::All), MoveTo(0, 0)).expect("");
-}
-
-fn limit_message(msg: &str) -> String {
-    match msg.char_indices().nth(150) {
-        Some((idx, _)) => format!("{}...", &msg[..idx]),
-        None => String::from(msg),
-    }
 }
 
 fn cli() -> Command {
@@ -299,7 +292,7 @@ fn meditate(kognitara: &mut Kognitara, breaths: u64) {
     let pb = ProgressBar::new(breaths);
     pb.set_style(
         ProgressStyle::with_template(
-            "{spinner:.cyan} [{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} Breaths | {msg}",
+            "{spinner:white} [{elapsed_precise}] [{bar:40.white}] {pos}/{len} Breaths | {msg}",
         )
         .unwrap()
         .progress_chars("✦✧·"),
@@ -504,7 +497,7 @@ fn dream(kognitara: &mut Kognitara) {
             "{spinner:.white} [{elapsed_precise}] [{bar:40.white}] {pos:>3}% {msg}",
         )
         .unwrap()
-        .progress_chars("█▓░"),
+        .progress_chars("=  "),
     );
     pb.enable_steady_tick(std::time::Duration::from_millis(100));
 
@@ -877,39 +870,14 @@ fn interact(kognitara: &mut Kognitara) {
         }
     }
 }
-
 fn ok(message: &str) {
-    let (cols, _) = size().unwrap_or((80, 24));
-    let msg = limit_message(message);
-    let padding = cols
-        .saturating_sub(msg.chars().count() as u16)
-        .saturating_sub(15) as usize;
-    let star = " * ".green().bold();
-    let msg = msg.white().bold();
-    let cl = "[ ".cyan().bold();
-    let ok_str = "success".green().bold();
-    let cr = " ]".cyan().bold();
-    let pad = " ".repeat(padding);
-
-    eprintln!("{}{}{}{}{}{}", star, msg, pad, cl, ok_str, cr);
+    let clean = message.trim();
+    eprintln!("  {} {}", "·".cyan(), clean.grey());
 }
 
 fn ko(message: &str) {
-    let (cols, _) = size().unwrap_or((80, 24));
-    let msg = limit_message(message);
-    let padding = cols
-        .saturating_sub(msg.chars().count() as u16)
-        .saturating_sub(15) as usize;
-
-    eprintln!(
-        "{} {}{}{}{}{}",
-        " !".red().bold(),
-        msg.white().bold(),
-        " ".repeat(padding),
-        "[ ".white().bold(),
-        "failure".red().bold(),
-        " ]\n".white().bold()
-    );
+    let clean = message.trim();
+    eprintln!("  {} {}", "×".red(), clean.white());
 }
 
 fn pack(kognitara: &Kognitara, path: &Path) {
