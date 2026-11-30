@@ -18,6 +18,7 @@ use std::thread::sleep;
 use std::time::Duration;
 mod activity;
 mod command_history;
+mod lessons;
 mod night_review;
 mod reflection_log;
 mod research;
@@ -29,6 +30,7 @@ use klm::{PULSAR_PRIMES, current_timestamp};
 struct StoragePaths {
     data: PathBuf,
     research: PathBuf,
+    lessons: PathBuf,
     tags: PathBuf,
     lock: PathBuf,
 }
@@ -45,6 +47,7 @@ impl StoragePaths {
             research: root.join("research"),
             tags: root.join("tags.json"),
             lock: root.join("registry.lock"),
+            lessons: root.join("lessons"),
         })
     }
 }
@@ -128,6 +131,28 @@ fn cli() -> Command {
                         .required(true)
                         .help("The concept to look up (e.g., 'family', 'sovereignty')"),
                 ),
+        )
+        .subcommand(
+            Command::new("distill")
+                .about("Distill mature concepts into standalone .kog lesson files")
+                .arg(
+                    Arg::new("count")
+                        .default_value("5")
+                        .help("Maximum number of new .kog lessons to generate"),
+                ),
+        )
+        .subcommand(
+            Command::new("commission")
+                .about("Commission a .kogbook study guide and prioritize its topics for research")
+                .arg(
+                    Arg::new("prompt")
+                        .required(true)
+                        .num_args(1..)
+                        .help("What you want Kōgnitara to study and compile into a book"),
+                ),
+        )
+        .subcommand(
+            Command::new("books").about("List commissioned .kogbook study guides and progress"),
         )
         .subcommand(
             Command::new("tag")
@@ -898,7 +923,73 @@ fn interact(kognitara: &mut Kognitara) {
             );
             println!();
             continue;
+        } else if trimmed.eq_ignore_ascii_case("distill") {
+            match lessons::distill_lessons(kognitara, &storage_paths().lessons, 5) {
+                Ok(list) if list.is_empty() => {
+                    ok("All mature concepts already have a .kog lesson.")
+                }
+                Ok(list) => ok(&format!(
+                    "Distilled {} .kog lesson(s): {}",
+                    list.len(),
+                    list.join(", ")
+                )),
+                Err(e) => ko(&format!("Lesson distillation failed: {e}")),
+            }
+            continue;
+        } else if trimmed.to_lowercase().starts_with("commission") {
+            let prompt = trimmed[10..].trim();
+            if prompt.is_empty() {
+                ko("Usage: commission <what you want Kōgnitara to study & compile into a book>");
+            } else {
+                match lessons::create_commission(
+                    kognitara,
+                    &storage_paths().lessons,
+                    &storage_paths().research,
+                    prompt,
+                ) {
+                    Ok((book, topics)) => {
+                        ok(&format!(
+                            "Book commissioned: '{}.kogbook' ({} chapters ready, {} priority topics queued: {})",
+                            book.slug,
+                            book.chapters.len(),
+                            topics.len(),
+                            topics.join(", ")
+                        ));
+                    }
+                    Err(e) => ko(&format!("Commission failed: {e}")),
+                }
+            }
+            continue;
+        } else if trimmed.eq_ignore_ascii_case("books") {
+            let _ = lessons::sync_all_books(&storage_paths().lessons);
+            match fs::read_dir(&storage_paths().lessons) {
+                Ok(entries) => {
+                    let mut found = 0;
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().and_then(|s| s.to_str()) == Some("kogbook")
+                            && let Ok(raw) = fs::read_to_string(&path)
+                            && let Ok(book) = kog::KogBook::from_kogbook(&raw)
+                        {
+                            found += 1;
+                            println!(
+                                "  * [{}] {} — {} chapter(s) (Prompt: \"{}\")",
+                                book.slug,
+                                book.title,
+                                book.chapters.len(),
+                                book.commission
+                            );
+                        }
+                    }
+                    if found == 0 {
+                        ko("No commissioned books yet. Use: commission <topic>");
+                    }
+                }
+                Err(_) => ko("No lessons directory found yet."),
+            }
+            continue;
         }
+
         if let Some(history) = &history {
             match history.record(trimmed) {
                 Ok(true) => {
@@ -1161,6 +1252,31 @@ fn unpack(kognitara: &mut Kognitara, path: &Path) -> bool {
     }
 }
 
+fn ki() -> MemberId {
+    MemberId::from(env::var("USER").expect("USER it's required"))
+}
+
+fn teach_kognitara(kognitara: &mut Kognitara) {
+    let label = Text::new("What label do you want")
+        .prompt()
+        .expect("label it's require");
+    let course = Editor::new("What do you want to teach?")
+        .prompt()
+        .expect("Failed to get full course");
+    let tags = Text::new("Enter tags separate by a comma")
+        .prompt()
+        .expect("tags it's requiredd");
+    let t: Vec<&str> = tags.split(",").map(|s| s.trim()).collect();
+    if kognitara
+        .teach_concept(&ki(), &label.to_lowercase(), &label, &course, &t)
+        .is_ok()
+    {
+        ok("I've understand");
+        pack(kognitara, &storage_paths().data);
+    } else {
+        ko("failed to learn");
+    }
+}
 fn kog(matches: &ArgMatches, kognitara: &mut Kognitara) {
     match matches.subcommand() {
         Some(("reflections", _)) => {
@@ -1183,7 +1299,6 @@ fn kog(matches: &ArgMatches, kognitara: &mut Kognitara) {
                 );
             }
         }
-
         Some(("ui", _)) => {
             if let Err(error) = web_ui::serve(kognitara, &storage_paths().data, &ki()) {
                 eprintln!("Web interface failed: {error}");
@@ -1200,6 +1315,77 @@ fn kog(matches: &ArgMatches, kognitara: &mut Kognitara) {
                     "Concept '{}' not found in the Knowledge Tree.",
                     concept
                 ));
+            }
+        }
+        Some(("distill", sub)) => {
+            let count = sub
+                .get_one::<String>("count")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5);
+            match lessons::distill_lessons(kognitara, &storage_paths().lessons, count) {
+                Ok(list) if list.is_empty() => {
+                    ok("All mature concepts already have a .kog lesson.")
+                }
+                Ok(list) => ok(&format!(
+                    "Distilled {} .kog lesson(s): {}",
+                    list.len(),
+                    list.join(", ")
+                )),
+                Err(e) => ko(&format!("Lesson distillation failed: {e}")),
+            }
+            let _ = lessons::sync_all_books(&storage_paths().lessons);
+        }
+        Some(("commission", sub)) => {
+            let prompt: String = sub
+                .get_many::<String>("prompt")
+                .expect("prompt required")
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            match lessons::create_commission(
+                kognitara,
+                &storage_paths().lessons,
+                &storage_paths().research,
+                &prompt,
+            ) {
+                Ok((book, topics)) => {
+                    ok(&format!(
+                        "Book commissioned: '{}.kogbook' ({} chapters ready, {} priority topics queued: {})",
+                        book.slug,
+                        book.chapters.len(),
+                        topics.len(),
+                        topics.join(", ")
+                    ));
+                }
+                Err(e) => ko(&format!("Commission failed: {e}")),
+            }
+        }
+        Some(("books", _)) => {
+            let _ = lessons::sync_all_books(&storage_paths().lessons);
+            match fs::read_dir(&storage_paths().lessons) {
+                Ok(entries) => {
+                    let mut found = 0;
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.extension().and_then(|s| s.to_str()) == Some("kogbook")
+                            && let Ok(raw) = fs::read_to_string(&path)
+                            && let Ok(book) = kog::KogBook::from_kogbook(&raw)
+                        {
+                            found += 1;
+                            println!(
+                                "  * [{}] {} — {} chapter(s) (Prompt: \"{}\")",
+                                book.slug,
+                                book.title,
+                                book.chapters.len(),
+                                book.commission
+                            );
+                        }
+                    }
+                    if found == 0 {
+                        ko("No commissioned books yet. Use: klm commission <topic>");
+                    }
+                }
+                Err(_) => ko("No lessons directory found yet."),
             }
         }
         Some(("nap", _)) => {
@@ -1304,32 +1490,6 @@ fn kog(matches: &ArgMatches, kognitara: &mut Kognitara) {
     }
 }
 
-fn ki() -> MemberId {
-    MemberId::from(env::var("USER").expect("USER it's required"))
-}
-
-fn teach_kognitara(kognitara: &mut Kognitara) {
-    let label = Text::new("What label do you want")
-        .prompt()
-        .expect("label it's require");
-    let course = Editor::new("What do you want to teach?")
-        .prompt()
-        .expect("Failed to get full course");
-    let tags = Text::new("Enter tags separate by a comma")
-        .prompt()
-        .expect("tags it's requiredd");
-    let t: Vec<&str> = tags.split(",").map(|s| s.trim()).collect();
-    if kognitara
-        .teach_concept(&ki(), &label.to_lowercase(), &label, &course, &t)
-        .is_ok()
-    {
-        ok("I've understand");
-        pack(kognitara, &storage_paths().data);
-    } else {
-        ko("failed to learn");
-    }
-}
-
 fn main() {
     let matches = cli().get_matches();
     let paths = match StoragePaths::new(env::var_os("KOGNITARA_PATH")) {
@@ -1403,12 +1563,23 @@ fn main() {
                 std::process::exit(1);
             }
             println!("Imported {count} unverified research observation(s).");
+
+            if let Ok(created) = lessons::distill_lessons(&kognitara, &storage_paths().lessons, 3)
+                && !created.is_empty()
+            {
+                println!(
+                    "Distilled {} new .kog lesson(s): {}",
+                    created.len(),
+                    created.join(", ")
+                );
+            }
         }
         Err(error) => {
             eprintln!("Cannot import research: {error}");
             std::process::exit(1);
         }
     }
+
     relativistic_catchup_on_boot(&mut kognitara);
     if let Err(error) = reflection_log::write(
         &kognitara,

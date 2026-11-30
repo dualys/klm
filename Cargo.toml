@@ -44,3 +44,4 @@ rustyline = { version = "15", default-features = false, optional = true }
 tiny_http = { version = "0.12", optional = true }
 getrandom = { version = "0.4", optional = true }
 heapless = "0.9.4"
+kog = "0.1.1"
