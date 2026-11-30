@@ -4,154 +4,6 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-fn sanitize_slug(raw: &str) -> String {
-    let mut slug = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-        } else if (ch == ' ' || ch == '-' || ch == '_' || ch == '/') && !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug.trim_matches('-').to_string()
-}
-
-/// Distille les concepts matures du KnowledgeTree en fiches `.kog` légères.
-/// Génère au maximum `max_new` nouvelles fiches par appel pour garder un rythme régulier.
-pub fn distill_lessons(
-    kognitara: &Kognitara,
-    lessons_dir: &Path,
-    max_new: usize,
-) -> io::Result<Vec<String>> {
-    fs::create_dir_all(lessons_dir)?;
-
-    let Some(brain) = kognitara.swarm.brains.get(&NodeCoord::new(0)) else {
-        return Ok(Vec::new());
-    };
-
-    let pending_questions = kognitara.pending_questions();
-    let mut candidates: Vec<_> = brain
-        .tree
-        .concepts
-        .iter()
-        .filter(|(cid, c)| {
-            !cid.0.starts_with("hyp_")
-                && c.confidence >= 0.72
-                && c.description.trim().chars().count() >= 45
-        })
-        .collect();
-
-    // Priorise les concepts les plus riches en confiance et en description
-    candidates.sort_by(|a, b| {
-        b.1.confidence
-            .partial_cmp(&a.1.confidence)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.1.description.len().cmp(&a.1.description.len()))
-    });
-
-    let mut generated = Vec::new();
-
-    for (cid, concept) in candidates {
-        if generated.len() >= max_new {
-            break;
-        }
-
-        let slug = sanitize_slug(&cid.0);
-        if slug.is_empty() {
-            continue;
-        }
-
-        let file_path = lessons_dir.join(format!("{slug}.kog"));
-        if file_path.exists() {
-            continue;
-        }
-
-        // Extraction des voisins liés dans l'arbre
-        let mut related: Vec<(String, String, f32)> = brain
-            .tree
-            .edges
-            .iter()
-            .filter_map(|e| {
-                if &e.source == cid {
-                    brain.tree.concepts.get(&e.target).map(|target| {
-                        (
-                            target.label.clone(),
-                            format!("{:?}", e.relation_type),
-                            e.weight,
-                        )
-                    })
-                } else if &e.target == cid {
-                    brain.tree.concepts.get(&e.source).map(|source| {
-                        (
-                            source.label.clone(),
-                            format!("{:?}", e.relation_type),
-                            e.weight,
-                        )
-                    })
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        if related.is_empty() {
-            continue;
-        }
-
-        related.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-        related.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
-
-        // Sépare l'essence et un éventuel enseignement familial
-        let (essence, family_note) = match concept.description.split_once("| Family teaching:") {
-            Some((base, teaching)) => (base.trim().to_string(), Some(teaching.trim().to_string())),
-            None => (concept.description.trim().to_string(), None),
-        };
-
-        let mut lesson = KogLesson::new(&slug, &concept.label);
-        lesson.family = kognitara.sanctuary.sanctuary_name.clone();
-        lesson.level = "Progressif (5 min)".to_string();
-        lesson.roots = related
-            .iter()
-            .take(4)
-            .map(|(lbl, _, _)| lbl.clone())
-            .collect();
-        lesson.essence = essence;
-
-        if let Some(teaching) = family_note {
-            lesson.example = format!("Enseignement du Sanctuaire : {teaching}");
-        } else if let Some((first_neighbor, rel, _)) = related.first() {
-            lesson.example = format!(
-                "Dans l'arbre du Sanctuaire, '{}' s'articule directement avec '{}' ({}).",
-                concept.label, first_neighbor, rel
-            );
-        }
-
-        for (target_label, rel, _) in related.iter().take(4) {
-            lesson.bridges.push(KogBridge {
-                target: target_label.clone(),
-                note: format!("Lien sémantique ({rel}) au sein du Sanctuaire."),
-            });
-        }
-
-        // Associe une question socratique existante ou génère une invite de réflexion
-        if let Some(q) = pending_questions
-            .iter()
-            .find(|q| q.related_concepts.iter().any(|rc| rc == cid))
-        {
-            lesson.question = q.question_text.clone();
-        } else if let Some((target_label, _, _)) = related.first() {
-            lesson.question = format!(
-                "Comment relierais-tu '{}' et '{}' dans une situation concrète de la vie quotidienne ?",
-                concept.label, target_label
-            );
-        }
-
-        fs::write(&file_path, lesson.to_kog())?;
-        generated.push(slug);
-    }
-
-    Ok(generated)
-}
 const STOP_WORDS: &[&str] = &[
     "apprendre",
     "comprendre",
@@ -191,17 +43,33 @@ const STOP_WORDS: &[&str] = &[
     "book",
 ];
 
-/// Extrait les mots-clés significatifs d'une commande de connaissance.
+fn sanitize_slug(raw: &str) -> String {
+    let mut slug = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if (ch == ' ' || ch == '-' || ch == '_' || ch == '/') && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_matches('-').to_string()
+}
+
 pub fn extract_commission_topics(prompt: &str) -> Vec<String> {
     let mut topics = Vec::new();
     for token in prompt.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'') {
-        let clean = token
+        let trimmed = token
             .trim_matches(|c: char| c == '-' || c == '\'')
             .to_lowercase();
-        if clean.chars().count() < 3 || STOP_WORDS.contains(&clean.as_str()) {
+        let clean = trimmed
+            .strip_prefix("l'")
+            .or_else(|| trimmed.strip_prefix("d'"))
+            .unwrap_or(&trimmed);
+
+        if clean.chars().count() < 3 || STOP_WORDS.contains(&clean) {
             continue;
         }
-        // Met la première lettre en majuscule pour les requêtes Wikimedia
+
         let mut chars = clean.chars();
         if let Some(first) = chars.next() {
             let capitalized = format!("{}{}", first.to_uppercase(), chars.as_str());
@@ -216,7 +84,168 @@ pub fn extract_commission_topics(prompt: &str) -> Vec<String> {
     topics
 }
 
-/// Injecte les sujets prioritaires en tête de `research/queue.state` sans écraser la file existante.
+pub fn distill_lessons(
+    kognitara: &Kognitara,
+    lessons_dir: &Path,
+    max_new: usize,
+) -> io::Result<Vec<String>> {
+    fs::create_dir_all(lessons_dir)?;
+
+    let Some(brain) = kognitara.swarm.brains.get(&NodeCoord::new(0)) else {
+        return Ok(Vec::new());
+    };
+
+    // Récupère les sujets demandés par les livres `.kogbook` pour les distiller en priorité
+    let mut priority_topics = Vec::new();
+    if let Ok(entries) = fs::read_dir(lessons_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("kogbook")
+                && let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(book) = KogBook::from_kogbook(&raw)
+            {
+                priority_topics.extend(extract_commission_topics(&book.commission));
+            }
+        }
+    }
+
+    let pending_questions = kognitara.pending_questions();
+    let mut candidates: Vec<_> = brain
+        .tree
+        .concepts
+        .iter()
+        .filter(|(cid, c)| {
+            let id_low = cid.0.to_lowercase();
+            let lbl_low = c.label.trim().to_lowercase();
+            !id_low.starts_with("hyp_")
+                && !id_low.starts_with("concept-")
+                && !lbl_low.starts_with("concept-")
+                && c.label.trim().chars().count() >= 4
+                && c.confidence >= 0.45
+                && c.description.trim().chars().count() >= 40
+        })
+        .collect();
+
+    // Priorise d'abord les concepts demandés dans un livre `.kogbook`, puis la confiance
+    candidates.sort_by(|a, b| {
+        let a_prio = priority_topics
+            .iter()
+            .any(|t| a.1.label.to_lowercase().contains(&t.to_lowercase()));
+        let b_prio = priority_topics
+            .iter()
+            .any(|t| b.1.label.to_lowercase().contains(&t.to_lowercase()));
+        b_prio
+            .cmp(&a_prio)
+            .then_with(|| {
+                b.1.confidence
+                    .partial_cmp(&a.1.confidence)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| b.1.description.len().cmp(&a.1.description.len()))
+    });
+
+    let mut generated = Vec::new();
+
+    for (cid, concept) in candidates {
+        if generated.len() >= max_new {
+            break;
+        }
+
+        let slug = sanitize_slug(&cid.0);
+        if slug.is_empty() || slug.starts_with("concept-") {
+            continue;
+        }
+
+        let file_path = lessons_dir.join(format!("{slug}.kog"));
+        if file_path.exists() {
+            continue;
+        }
+
+        let mut related: Vec<(String, String, f32)> = brain
+            .tree
+            .edges
+            .iter()
+            .filter_map(|e| {
+                if &e.source == cid {
+                    brain.tree.concepts.get(&e.target).map(|target| {
+                        (
+                            target.label.clone(),
+                            format!("{:?}", e.relation_type),
+                            e.weight,
+                        )
+                    })
+                } else if &e.target == cid {
+                    brain.tree.concepts.get(&e.source).map(|source| {
+                        (
+                            source.label.clone(),
+                            format!("{:?}", e.relation_type),
+                            e.weight,
+                        )
+                    })
+                } else {
+                    None
+                }
+            })
+            .filter(|(lbl, _, _)| !lbl.to_lowercase().starts_with("concept-"))
+            .collect();
+
+        if related.is_empty() {
+            continue;
+        }
+
+        related.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        related.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+
+        let (essence, family_note) = match concept.description.split_once("| Family teaching:") {
+            Some((base, teaching)) => (base.trim().to_string(), Some(teaching.trim().to_string())),
+            None => (concept.description.trim().to_string(), None),
+        };
+
+        let mut lesson = KogLesson::new(&slug, &concept.label);
+        lesson.family = kognitara.sanctuary.sanctuary_name.clone();
+        lesson.level = "Progressif (5 min)".to_string();
+        lesson.roots = related
+            .iter()
+            .take(4)
+            .map(|(lbl, _, _)| lbl.clone())
+            .collect();
+        lesson.essence = essence;
+
+        if let Some(teaching) = family_note {
+            lesson.example = format!("Enseignement du Sanctuaire : {teaching}");
+        } else if let Some((first_neighbor, rel, _)) = related.first() {
+            lesson.example = format!(
+                "Dans l'arbre du Sanctuaire, '{}' s'articule directement avec '{}' ({}).",
+                concept.label, first_neighbor, rel
+            );
+        }
+
+        for (target_label, rel, _) in related.iter().take(4) {
+            lesson.bridges.push(KogBridge {
+                target: target_label.clone(),
+                note: format!("Lien sémantique ({rel}) au sein du Sanctuaire."),
+            });
+        }
+
+        if let Some(q) = pending_questions
+            .iter()
+            .find(|q| q.related_concepts.iter().any(|rc| rc == cid))
+        {
+            lesson.question = q.question_text.clone();
+        } else if let Some((target_label, _, _)) = related.first() {
+            lesson.question = format!(
+                "Comment relierais-tu '{}' et '{}' dans une situation concrète de la vie quotidienne ?",
+                concept.label, target_label
+            );
+        }
+
+        fs::write(&file_path, lesson.to_kog())?;
+        generated.push(slug);
+    }
+
+    Ok(generated)
+}
+
 fn enqueue_priority_topics(research_dir: &Path, topics: &[String]) -> io::Result<()> {
     fs::create_dir_all(research_dir)?;
     let queue_path = research_dir.join("queue.state");
@@ -228,11 +257,21 @@ fn enqueue_priority_topics(research_dir: &Path, topics: &[String]) -> io::Result
 
     if let Some(pending) = state.get_mut("pending").and_then(|v| v.as_array_mut()) {
         for topic in topics.iter().rev() {
-            let already = pending
-                .iter()
-                .any(|item| item.as_str().is_some_and(|s| s.eq_ignore_ascii_case(topic)));
+            let already = pending.iter().any(|item| {
+                item.get("title")
+                    .and_then(|t| t.as_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(topic))
+            });
             if !already {
-                pending.insert(0, serde_json::Value::String(topic.clone()));
+                pending.insert(
+                    0,
+                    serde_json::json!({
+                        "domain": "fr.wikipedia.org",
+                        "failed": false,
+                        "title": topic,
+                        "topic": "commission"
+                    }),
+                );
             }
         }
     }
@@ -242,7 +281,6 @@ fn enqueue_priority_topics(research_dir: &Path, topics: &[String]) -> io::Result
     fs::write(queue_path, serialized)
 }
 
-/// Crée une nouvelle commande de livre (`.kogbook`) et programme les recherches correspondantes.
 pub fn create_commission(
     kognitara: &Kognitara,
     lessons_dir: &Path,
@@ -258,13 +296,9 @@ pub fn create_commission(
         ));
     }
 
-    // 1. Place les thèmes en priorité dans research/queue.state
     enqueue_priority_topics(research_dir, &topics)?;
-
-    // 2. Distille immédiatement les fiches déjà présentes dans le KnowledgeTree
     let _ = distill_lessons(kognitara, lessons_dir, 8);
 
-    // 3. Assemble le manifeste `.kogbook`
     let slug_base = topics
         .iter()
         .take(3)
@@ -284,19 +318,14 @@ pub fn create_commission(
     };
 
     refresh_book_chapters(&mut book, lessons_dir, &topics);
-
     let book_path = lessons_dir.join(format!("{slug}.kogbook"));
     fs::write(book_path, book.to_kogbook())?;
-
     Ok((book, topics))
 }
-
-/// Met à jour tous les livres `.kogbook` existants en rattachant les nouvelles fiches `.kog` correspondantes.
 pub fn sync_all_books(lessons_dir: &Path) -> io::Result<usize> {
     let Ok(entries) = fs::read_dir(lessons_dir) else {
         return Ok(0);
     };
-
     let mut updated_books = 0;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -309,26 +338,21 @@ pub fn sync_all_books(lessons_dir: &Path) -> io::Result<usize> {
         let Ok(mut book) = KogBook::from_kogbook(&raw) else {
             continue;
         };
-
         let topics = extract_commission_topics(&book.commission);
-        let before = book.chapters.len();
+        let before = book.chapters.clone();
         refresh_book_chapters(&mut book, lessons_dir, &topics);
-
-        if book.chapters.len() != before {
+        if book.chapters != before {
             fs::write(&path, book.to_kogbook())?;
             updated_books += 1;
         }
     }
-
     Ok(updated_books)
 }
-
 fn refresh_book_chapters(book: &mut KogBook, lessons_dir: &Path, topics: &[String]) {
     let Ok(entries) = fs::read_dir(lessons_dir) else {
         return;
     };
-
-    let mut matched_files: Vec<String> = entries
+    let mut matched_files: Vec<_> = entries
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
@@ -336,21 +360,19 @@ fn refresh_book_chapters(book: &mut KogBook, lessons_dir: &Path, topics: &[Strin
                 return None;
             }
             let file_name = path.file_name()?.to_str()?.to_string();
-            let content = fs::read_to_string(&path).ok()?.to_lowercase();
-
+            let raw = fs::read_to_string(&path).ok()?;
+            let lesson = KogLesson::from_kog(&raw).ok()?;
+            let title_lower = lesson.title.to_lowercase();
+            let roots_lower: Vec<_> = lesson.roots.iter().map(|r| r.to_lowercase()).collect();
             let matches_topic = topics.iter().any(|t| {
                 let needle = t.to_lowercase();
-                file_name.to_lowercase().contains(&needle) || content.contains(&needle)
+                title_lower.contains(&needle)
+                    || file_name.to_lowercase().contains(&needle)
+                    || roots_lower.iter().any(|r| r.contains(&needle))
             });
-
             if matches_topic { Some(file_name) } else { None }
         })
         .collect();
-
     matched_files.sort();
-    for file_name in matched_files {
-        if !book.chapters.contains(&file_name) {
-            book.chapters.push(file_name);
-        }
-    }
+    book.chapters = matched_files;
 }
