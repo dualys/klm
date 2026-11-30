@@ -313,16 +313,15 @@ fn meditate(kognitara: &mut Kognitara, breaths: u64) {
         breaths,
         kognitara.swarm.cosmic_clock.season.label()
     ));
-
     let pb = ProgressBar::new(breaths);
     pb.set_style(
         ProgressStyle::with_template(
-            "{spinner:white} [{elapsed_precise}] [{bar:40.white}] {pos}/{len} Breaths | {msg}",
+            "{spinner:.white} [{elapsed_precise}] [{bar:40.white}] {pos}/{len} Breaths | {msg}",
         )
         .unwrap()
         .progress_chars("✦✧·"),
     );
-
+    pb.enable_steady_tick(Duration::from_millis(120));
     let mut all_discoveries = Vec::new();
     for b in 1..=breaths {
         let disc = kognitara.cosmic_breath();
