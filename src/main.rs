@@ -69,6 +69,16 @@ fn cli() -> Command {
         .about(env!("CARGO_PKG_DESCRIPTION"))
         .version(env!("CARGO_PKG_VERSION"))
         .subcommand(
+            Command::new("study")
+                .about("Plant a topic of interest in Kōgnitara's memory and recursive research")
+                .arg(
+                    Arg::new("topic")
+                        .required(true)
+                        .num_args(1..)
+                        .help("Topic or article title to explore"),
+                ),
+        )
+        .subcommand(
             Command::new("pack").about("Compress and append current state to Kpack registry"),
         )
         .subcommand(Command::new("unpack").about("Restore latest state from Kpack registry"))
@@ -922,6 +932,21 @@ fn interact(kognitara: &mut Kognitara) {
             );
             println!();
             continue;
+        } else if trimmed.to_lowercase().starts_with("study ") {
+            let topic = trimmed[6..].trim();
+            match lessons::register_study(
+                kognitara,
+                &storage_paths().lessons,
+                &storage_paths().research,
+                topic,
+            ) {
+                Ok(msg) => {
+                    ok(&msg);
+                    pack(kognitara, &storage_paths().data);
+                }
+                Err(e) => ko(&format!("Cannot register study topic: {e}")),
+            }
+            continue;
         } else if trimmed.eq_ignore_ascii_case("distill") {
             match lessons::distill_lessons(kognitara, &storage_paths().lessons, 5) {
                 Ok(list) if list.is_empty() => {
@@ -934,6 +959,17 @@ fn interact(kognitara: &mut Kognitara) {
                 )),
                 Err(e) => ko(&format!("Lesson distillation failed: {e}")),
             }
+            let _ = lessons::sync_all_books(&storage_paths().lessons);
+            if let Ok(books) =
+                lessons::auto_compose_mature_books(kognitara, &storage_paths().lessons)
+                && !books.is_empty()
+            {
+                ok(&format!(
+                    "Auto-composed mature book(s): {}",
+                    books.join(", ")
+                ));
+            }
+
             continue;
         } else if trimmed.to_lowercase().starts_with("commission") {
             let prompt = trimmed[10..].trim();
@@ -1278,6 +1314,27 @@ fn teach_kognitara(kognitara: &mut Kognitara) {
 }
 fn kog(matches: &ArgMatches, kognitara: &mut Kognitara) {
     match matches.subcommand() {
+        Some(("study", sub)) => {
+            let topic: String = sub
+                .get_many::<String>("topic")
+                .expect("topic required")
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            match lessons::register_study(
+                kognitara,
+                &storage_paths().lessons,
+                &storage_paths().research,
+                &topic,
+            ) {
+                Ok(msg) => {
+                    ok(&msg);
+                    pack(kognitara, &storage_paths().data);
+                }
+                Err(e) => ko(&format!("Cannot register study topic: {e}")),
+            }
+        }
+
         Some(("reflections", _)) => {
             if let Err(error) = reflection_log::display(kognitara, current_timestamp(), stdout()) {
                 ko(&format!("Cannot display reflections: {error}"));
@@ -1333,6 +1390,15 @@ fn kog(matches: &ArgMatches, kognitara: &mut Kognitara) {
                 Err(e) => ko(&format!("Lesson distillation failed: {e}")),
             }
             let _ = lessons::sync_all_books(&storage_paths().lessons);
+            if let Ok(books) =
+                lessons::auto_compose_mature_books(kognitara, &storage_paths().lessons)
+                && !books.is_empty()
+            {
+                ok(&format!(
+                    "Auto-composed mature book(s): {}",
+                    books.join(", ")
+                ));
+            }
         }
         Some(("commission", sub)) => {
             let prompt: String = sub
@@ -1578,7 +1644,12 @@ fn main() {
             std::process::exit(1);
         }
     }
-
+    let _ = lessons::sync_all_books(&storage_paths().lessons);
+    if let Ok(books) = lessons::auto_compose_mature_books(&kognitara, &storage_paths().lessons)
+        && !books.is_empty()
+    {
+        println!("Auto-composed mature book(s): {}", books.join(", "));
+    }
     relativistic_catchup_on_boot(&mut kognitara);
     if let Err(error) = reflection_log::write(
         &kognitara,

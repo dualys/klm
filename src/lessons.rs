@@ -1,9 +1,9 @@
 use klm::{Kognitara, NodeCoord};
 use kog::{KogBook, KogBridge, KogLesson};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
-
 const STOP_WORDS: &[&str] = &[
     "apprendre",
     "comprendre",
@@ -84,6 +84,200 @@ pub fn extract_commission_topics(prompt: &str) -> Vec<String> {
     topics
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub struct StudyMemory {
+    pub interests: HashMap<String, f32>,
+    pub history: Vec<String>,
+}
+
+impl StudyMemory {
+    fn load(root_dir: &Path) -> Self {
+        let path = root_dir.join("study_affinities.json");
+        fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, root_dir: &Path) -> io::Result<()> {
+        let path = root_dir.join("study_affinities.json");
+        let data = serde_json::to_vec_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        fs::write(path, data)
+    }
+}
+
+/// Enregistre un sujet d'étude voulu par l'humain, influence les buts de Kōgnitara,
+/// et lance l'exploration Wikipédia de proche en proche tout en gardant le reste du monde ouvert.
+pub fn register_study(
+    kognitara: &mut Kognitara,
+    lessons_dir: &Path,
+    research_dir: &Path,
+    topic: &str,
+) -> io::Result<String> {
+    let clean_topic = topic.trim();
+    if clean_topic.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Empty topic"));
+    }
+
+    let root_dir = lessons_dir
+        .parent()
+        .unwrap_or_else(|| Path::new("/mnt/kognitara"));
+    let mut mem = StudyMemory::load(root_dir);
+
+    // 1. Renforce l'affinité mémorielle de la famille (avec légère dissipation sur les anciens sujets)
+    for val in mem.interests.values_mut() {
+        *val = (*val * 0.96).max(0.2);
+    }
+    let key = clean_topic.to_lowercase();
+    let current_score = {
+        let score = mem.interests.entry(key.clone()).or_insert(0.0);
+        *score += 1.5;
+        *score
+    };
+    if !mem
+        .history
+        .iter()
+        .any(|h| h.eq_ignore_ascii_case(clean_topic))
+    {
+        mem.history.push(clean_topic.to_string());
+    }
+    mem.save(root_dir)?;
+
+    // 2. Ancre cette intention dans le Sanctuaire et les 8 cerveaux
+    let member = klm::family::MemberId::from("ki");
+    let _ = kognitara.teach_concept(
+        &member,
+        &sanitize_slug(clean_topic),
+        clean_topic,
+        &format!("Domaine d'étude privilégié par la famille du Sanctuaire : {clean_topic}."),
+        &["study", "family-interest", &key],
+    );
+
+    // 3. Injecte en tête de queue.state tout en préservant les autres domaines d'exploration
+    enqueue_priority_topics(research_dir, &[clean_topic.to_string()])?;
+
+    Ok(format!(
+        "Study focus '{clean_topic}' memorized (affinity {:.2}) and queued for recursive Wikipedia weaving.",
+        current_score
+    ))
+}
+
+/// Vérifie si un domaine d'affinité a tissé assez de savoir dans le graphe (>= 50 fiches .kog)
+/// pour engendrer automatiquement un grand livre (50 à 200 chapitres).
+pub fn auto_compose_mature_books(
+    kognitara: &Kognitara,
+    lessons_dir: &Path,
+) -> io::Result<Vec<String>> {
+    const MIN_CHAPTERS: usize = 100;
+    const MAX_CHAPTERS: usize = 300;
+
+    let root_dir = lessons_dir
+        .parent()
+        .unwrap_or_else(|| Path::new("/mnt/kognitara"));
+    let mem = StudyMemory::load(root_dir);
+    if mem.interests.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let Some(brain) = kognitara.swarm.brains.get(&NodeCoord::new(0)) else {
+        return Ok(Vec::new());
+    };
+
+    // Charge toutes les leçons .kog disponibles sur le disque
+    let mut all_lessons: Vec<(String, KogLesson)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(lessons_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("kog")
+                && let Ok(file_name) = path.file_name().and_then(|s| s.to_str()).ok_or(())
+                && let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(lesson) = KogLesson::from_kog(&raw)
+            {
+                all_lessons.push((file_name.to_string(), lesson));
+            }
+        }
+    }
+
+    let mut composed_books = Vec::new();
+
+    for (interest, affinity) in &mem.interests {
+        if *affinity < 1.0 {
+            continue;
+        }
+
+        // Trouve tous les concepts voisins à 1 ou 2 sauts dans le KnowledgeTree autour de ce thème
+        let mut cluster_terms: Vec<String> = vec![interest.clone()];
+        for (cid, concept) in &brain.tree.concepts {
+            if concept.label.to_lowercase().contains(interest)
+                || cid.0.to_lowercase().contains(interest)
+            {
+                cluster_terms.push(concept.label.to_lowercase());
+                for edge in &brain.tree.edges {
+                    if &edge.source == cid
+                        && let Some(target) = brain.tree.concepts.get(&edge.target)
+                    {
+                        cluster_terms.push(target.label.to_lowercase());
+                    } else if &edge.target == cid
+                        && let Some(source) = brain.tree.concepts.get(&edge.source)
+                    {
+                        cluster_terms.push(source.label.to_lowercase());
+                    }
+                }
+            }
+        }
+        cluster_terms.sort();
+        cluster_terms.dedup();
+
+        // Sélectionne les fiches .kog appartenant à ce tissage sémantique
+        let mut chapters: Vec<String> = all_lessons
+            .iter()
+            .filter(|(_, lesson)| {
+                let title_l = lesson.title.to_lowercase();
+                let essence_l = lesson.essence.to_lowercase();
+                cluster_terms.iter().any(|term| {
+                    term.chars().count() >= 4
+                        && (title_l.contains(term)
+                            || lesson.roots.iter().any(|r| r.to_lowercase().contains(term))
+                            || essence_l.contains(term))
+                })
+            })
+            .map(|(fname, _)| fname.clone())
+            .collect();
+
+        chapters.sort();
+        chapters.dedup();
+        chapters.truncate(MAX_CHAPTERS);
+
+        // Tant que Kōgnitara n'a pas tissé au moins 50 chapitres, elle continue d'apprendre en silence
+        if chapters.len() < MIN_CHAPTERS {
+            continue;
+        }
+
+        let slug = sanitize_slug(&format!("grand-traité-{interest}"));
+        let book_path = lessons_dir.join(format!("{slug}.kogbook"));
+
+        let mut chars = interest.chars();
+        let cap_interest = match chars.next() {
+            Some(f) => format!("{}{}", f.to_uppercase(), chars.as_str()),
+            None => interest.clone(),
+        };
+
+        let book = KogBook {
+            slug: slug.clone(),
+            title: format!("Grand Traité du Sanctuaire : {cap_interest}"),
+            subtitle: format!("Somme tissée autonomement ({} chapitres)", chapters.len()),
+            family: kognitara.sanctuary.sanctuary_name.clone(),
+            commission: format!("Exploration organique autour de {cap_interest}"),
+            chapters,
+        };
+
+        fs::write(&book_path, book.to_kogbook())?;
+        composed_books.push(slug);
+    }
+    Ok(composed_books)
+}
+
 pub fn distill_lessons(
     kognitara: &Kognitara,
     lessons_dir: &Path,
@@ -117,11 +311,16 @@ pub fn distill_lessons(
         .filter(|(cid, c)| {
             let id_low = cid.0.to_lowercase();
             let lbl_low = c.label.trim().to_lowercase();
+            let is_prio = priority_topics
+                .iter()
+                .any(|t| lbl_low.contains(&t.to_lowercase()));
+            let min_conf = if is_prio { 0.20 } else { 0.45 };
+
             !id_low.starts_with("hyp_")
                 && !id_low.starts_with("concept-")
                 && !lbl_low.starts_with("concept-")
                 && c.label.trim().chars().count() >= 4
-                && c.confidence >= 0.45
+                && c.confidence >= min_conf
                 && c.description.trim().chars().count() >= 40
         })
         .collect();
@@ -188,11 +387,12 @@ pub fn distill_lessons(
             })
             .filter(|(lbl, _, _)| !lbl.to_lowercase().starts_with("concept-"))
             .collect();
-
-        if related.is_empty() {
+        let is_prio = priority_topics
+            .iter()
+            .any(|t| concept.label.to_lowercase().contains(&t.to_lowercase()));
+        if related.is_empty() && !is_prio {
             continue;
         }
-
         related.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
         related.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
 
@@ -238,6 +438,49 @@ pub fn distill_lessons(
                 concept.label, target_label
             );
         }
+
+        fs::write(&file_path, lesson.to_kog())?;
+        generated.push(slug);
+    }
+
+    // Distille aussi les hypothèses récoltées qui correspondent aux sujets d'un livre `.kogbook`
+    for hyp in &kognitara.hypotheses.hypotheses {
+        if generated.len() >= max_new {
+            break;
+        }
+        let stmt_low = hyp.statement.to_lowercase();
+        let matched_topic = priority_topics
+            .iter()
+            .find(|t| stmt_low.contains(&t.to_lowercase()));
+        let Some(topic) = matched_topic else {
+            continue;
+        };
+
+        let slug = sanitize_slug(&format!("hyp-{}-{}", topic, hyp.id));
+        let file_path = lessons_dir.join(format!("{slug}.kog"));
+        if file_path.exists() {
+            continue;
+        }
+
+        let title = hyp
+            .statement
+            .split(':')
+            .next()
+            .unwrap_or(&hyp.statement)
+            .trim()
+            .chars()
+            .take(64)
+            .collect::<String>();
+
+        let mut lesson = KogLesson::new(&slug, if title.is_empty() { topic } else { &title });
+        lesson.family = kognitara.sanctuary.sanctuary_name.clone();
+        lesson.level = "Exploration (En maturation)".to_string();
+        lesson.roots = vec![topic.clone()];
+        lesson.essence = hyp.statement.clone();
+        lesson.question = format!(
+            "Que retiens-tu de cette piste autour de '{}' et comment la relier à ta pratique ?",
+            topic
+        );
 
         fs::write(&file_path, lesson.to_kog())?;
         generated.push(slug);
